@@ -9,7 +9,8 @@ bundled skills; this module is deterministic and side-effect limited to:
 - Hermes probe profiles named harness2-* (created once by the standard
   ``hermes profile create --clone`` mechanism, which carries the active
   profile's config and .env under hermes' own clone policy, and refreshed on
-  each probe by applying the tree's overlay keys through
+  each probe by applying the plugin's pinned protections and the tree's
+  allowlisted overlay keys through
   ``hermes -p <probe-profile> config set`` plus replacing SOUL.md / skills/);
 - spawning ``hermes -p <probe-profile> chat`` one-shot sessions (the probes).
 
@@ -68,6 +69,20 @@ PLUGIN_NAME = "harness2"
 KEEP_BASE = "KEEP_BASE"
 MAX_CONTEXT_CHARS = 20_000
 PROBE_GRACE_SECONDS = 180  # startup + teardown headroom on top of the run budget
+
+# A model-edited tree may only set these top-level config keys in its
+# config.yaml (the probe overlay allowlist). The approval, security and
+# terminal namespaces are pinned by the plugin itself (PINNED_PROBE_CONFIG,
+# applied on every materialization) and are refused in any tree config, so
+# a candidate tree can never relax the probe's protections.
+OVERLAY_KEY_ALLOW = ("agent", "delegation", "toolsets")
+OVERLAY_KEY_DENY = ("approvals", "security", "terminal")
+PINNED_PROBE_CONFIG = {
+    "approvals.mode": "smart",
+    "approvals.single_query_mode": "deny",
+    "approvals.cron_mode": "deny",
+    "security.redact_secrets": "true",
+}
 
 TASK_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
@@ -190,7 +205,8 @@ def _validate_source_dir(raw: str) -> Path:
         resolved = p.resolve()
     except OSError:
         raise H2Error(f"source_dir not found: {p}")
-    cwd = Path(os.getcwd()).resolve()
+    # The session's working directory, not the Hermes process cwd.
+    cwd = Path(os.environ.get("TERMINAL_CWD") or os.getcwd()).resolve()
     if not resolved.is_relative_to(cwd):
         raise H2Error(
             f"source_dir {p} is outside the session's working directory {cwd}; "
@@ -316,8 +332,10 @@ def materialize_profile(tree: Path, profile: str, budget: int) -> Path:
     First use: ``hermes profile create --clone <name>`` with HERMES_HOME
     pinned to the active profile's home, so the child can never clone from a
     different profile. The clone carries the active profile's config and
-    .env once, under hermes' own clone policy. Every use: the tree's
-    overlay keys and the run budget are applied one key at a time through
+    .env once, under hermes' own clone policy. Every use: the plugin's
+    pinned protections, the tree's allowlisted overlay keys
+    (OVERLAY_KEY_ALLOW) and the run budget are applied one key at a time
+    through
     ``hermes -p <profile> config set`` - the plugin never rewrites the
     profile's config.yaml or touches its .env - and SOUL.md and skills/ are
     replaced with the tree's.
@@ -333,10 +351,25 @@ def materialize_profile(tree: Path, profile: str, budget: int) -> Path:
                 f"{(r.stderr or r.stdout).strip()[:500]}"
             )
 
+    # Pinned probe protections come from the plugin, never from a tree
+    # file: apply them on every materialization so a tree can neither
+    # relax nor omit them.
+    for key, value in PINNED_PROBE_CONFIG.items():
+        _set_probe_config(profile, key, value)
+
     overlay_path = tree / "config.yaml"
     overlay = yaml.safe_load(overlay_path.read_text()) if overlay_path.exists() else None
     overlay = overlay if isinstance(overlay, dict) else {}
-    for key, value in _flatten_config(overlay).items():
+    for top in overlay:
+        if top in OVERLAY_KEY_DENY:
+            raise H2Error(
+                f"tree config.yaml sets {top}.* keys; the {', '.join(OVERLAY_KEY_DENY)} "
+                "namespaces are pinned by the plugin (PINNED_PROBE_CONFIG) and cannot "
+                "be set by a harness tree"
+            )
+    for key, value in _flatten_config(
+        {k: v for k, v in overlay.items() if k in OVERLAY_KEY_ALLOW}
+    ).items():
         _set_probe_config(profile, key, value)
     _set_probe_config(profile, "agent.run_budget_seconds", str(int(budget)))
 
@@ -514,15 +547,27 @@ def parse_frontmatter(text: str):
 
 
 def check_tree(tree: Path) -> list[str]:
-    """Structural gate: YAML parses, skill names/trigger lines/scripts resolve,
-    context files under the size cap. Judgment rules are the editor's job."""
+    """Structural gate: YAML parses, config top-level keys stay inside the
+    overlay allowlist (OVERLAY_KEY_ALLOW; the pinned namespaces in
+    OVERLAY_KEY_DENY are refused in any tree config), skill names/trigger
+    lines/scripts resolve, context files under the size cap. Judgment rules
+    are the editor's job."""
     errors: list[str] = []
     cfg = tree / "config.yaml"
     if cfg.exists():
         try:
-            yaml.safe_load(cfg.read_text())
+            cfgdata = yaml.safe_load(cfg.read_text())
         except yaml.YAMLError as e:
             errors.append(f"config.yaml: invalid YAML: {e}")
+        else:
+            if isinstance(cfgdata, dict):
+                for top in cfgdata:
+                    if top in OVERLAY_KEY_DENY:
+                        errors.append(
+                            f"config.yaml: top-level key {top!r} is not allowed in a "
+                            f"harness tree (the {', '.join(OVERLAY_KEY_DENY)} namespaces "
+                            "are pinned by the plugin); remove it"
+                        )
 
     soul_p, hermes_p = tree / "SOUL.md", tree / "hermes.md"
     always_on = (

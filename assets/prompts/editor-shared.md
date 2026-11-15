@@ -9,9 +9,10 @@ message). It is yours to edit.
                       slot (the "## Memory" section)
 - hermes.md           per-workspace rules (tool guidance, domain rules);
                       copied to the workspace as .hermes.md at run time
-- config.yaml         probe profile overlay: agent, approvals, security,
-                      delegation, toolsets (deep-merged over the active
-                      profile's config, so only write probe-specific keys)
+- config.yaml         probe profile overlay: agent, delegation, toolsets
+                      (the overlay allowlist; the approvals, security and
+                      terminal namespaces are pinned by the plugin and must
+                      not appear in a tree config - the gate refuses them)
 - skills/<name>/SKILL.md   on-demand procedure; loaded only when triggered
 - skills/<name>/scripts/   helper scripts a skill invokes
 - scripts/            standalone deterministic scripts, copied into the
