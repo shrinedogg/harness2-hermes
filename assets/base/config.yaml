@@ -4,6 +4,6 @@
 # and terminal namespaces are pinned by the plugin itself
 # (PINNED_PROBE_CONFIG in core.py) and are refused in any tree config, so
 # this file only ever carries the overlay allowlist
-# (agent.*, delegation.*, toolsets).
+# (the overlay allowlist: agent.max_turns, the allowlisted delegation leaves, toolsets).
 agent:
   max_turns: 60

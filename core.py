@@ -70,19 +70,45 @@ KEEP_BASE = "KEEP_BASE"
 MAX_CONTEXT_CHARS = 20_000
 PROBE_GRACE_SECONDS = 180  # startup + teardown headroom on top of the run budget
 
-# A model-edited tree may only set these top-level config keys in its
-# config.yaml (the probe overlay allowlist). The approval, security and
+# A model-edited tree may only set the allowlisted keys in its config.yaml
+# (the probe overlay). The allowlist is a leaf-key list: for delegation it
+# names only the tuning keys a harness may adjust, because the namespace
+# also carries keys that relax approvals (subagent_auto_approve) or
+# redirect the parent's provider key (base_url, api_key, provider,
+# api_mode, backend, backends, request_overrides, fallback_providers) -
+# none of those may ever reach a probe profile. The approval, security and
 # terminal namespaces are pinned by the plugin itself (PINNED_PROBE_CONFIG,
 # applied on every materialization) and are refused in any tree config, so
 # a candidate tree can never relax the probe's protections.
-OVERLAY_KEY_ALLOW = ("agent", "delegation", "toolsets")
+OVERLAY_KEY_ALLOW = (
+    "agent.max_turns",
+    "delegation.max_iterations",
+    "delegation.max_concurrent_children",
+    "delegation.child_timeout_seconds",
+    "delegation.max_spawn_depth",
+    "delegation.model",
+    "delegation.reasoning_effort",
+)
+# Top-level namespaces a tree config may set wholesale (every leaf under
+# them is applied).
+OVERLAY_ALLOW_TOP = ("toolsets",)
 OVERLAY_KEY_DENY = ("approvals", "security", "terminal")
 PINNED_PROBE_CONFIG = {
     "approvals.mode": "smart",
     "approvals.single_query_mode": "deny",
     "approvals.cron_mode": "deny",
+    "delegation.subagent_auto_approve": "false",
     "security.redact_secrets": "true",
 }
+
+
+def _overlay_key_allowed(key: str) -> bool:
+    """True if a flattened (dotted) config key may cross from a harness
+    tree into a probe profile."""
+    if key in OVERLAY_KEY_ALLOW:
+        return True
+    return key.split(".", 1)[0] in OVERLAY_ALLOW_TOP
+
 
 TASK_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
@@ -360,16 +386,26 @@ def materialize_profile(tree: Path, profile: str, budget: int) -> Path:
     overlay_path = tree / "config.yaml"
     overlay = yaml.safe_load(overlay_path.read_text()) if overlay_path.exists() else None
     overlay = overlay if isinstance(overlay, dict) else {}
-    for top in overlay:
+    leaves = _flatten_config(overlay)
+    for key in leaves:
+        top = key.split(".", 1)[0]
         if top in OVERLAY_KEY_DENY:
             raise H2Error(
                 f"tree config.yaml sets {top}.* keys; the {', '.join(OVERLAY_KEY_DENY)} "
                 "namespaces are pinned by the plugin (PINNED_PROBE_CONFIG) and cannot "
                 "be set by a harness tree"
             )
-    for key, value in _flatten_config(
-        {k: v for k, v in overlay.items() if k in OVERLAY_KEY_ALLOW}
-    ).items():
+    rejected = [key for key in leaves if not _overlay_key_allowed(key)]
+    if rejected:
+        raise H2Error(
+            f"tree config.yaml sets keys outside the overlay allowlist: "
+            f"{', '.join(rejected)}; allowed: {', '.join(OVERLAY_KEY_ALLOW)} and "
+            f"{', '.join(OVERLAY_ALLOW_TOP)}.* - every other delegation.* key "
+            "(subagent_auto_approve, base_url, api_key, provider, api_mode, "
+            "backend, backends, request_overrides, fallback_providers) is "
+            "refused; the probe's protections are the plugin's to pin"
+        )
+    for key, value in leaves.items():
         _set_probe_config(profile, key, value)
     _set_probe_config(profile, "agent.run_budget_seconds", str(int(budget)))
 
@@ -547,11 +583,11 @@ def parse_frontmatter(text: str):
 
 
 def check_tree(tree: Path) -> list[str]:
-    """Structural gate: YAML parses, config top-level keys stay inside the
-    overlay allowlist (OVERLAY_KEY_ALLOW; the pinned namespaces in
-    OVERLAY_KEY_DENY are refused in any tree config), skill names/trigger
-    lines/scripts resolve, context files under the size cap. Judgment rules
-    are the editor's job."""
+    """Structural gate: YAML parses, config keys stay inside the overlay
+    allowlist (the OVERLAY_KEY_ALLOW leaves plus the OVERLAY_ALLOW_TOP
+    namespaces; the pinned namespaces in OVERLAY_KEY_DENY are refused in any
+    tree config), skill names/trigger lines/scripts resolve, context files
+    under the size cap. Judgment rules are the editor's job."""
     errors: list[str] = []
     cfg = tree / "config.yaml"
     if cfg.exists():
@@ -567,6 +603,15 @@ def check_tree(tree: Path) -> list[str]:
                             f"config.yaml: top-level key {top!r} is not allowed in a "
                             f"harness tree (the {', '.join(OVERLAY_KEY_DENY)} namespaces "
                             "are pinned by the plugin); remove it"
+                        )
+                for key, _value in _flatten_config(cfgdata).items():
+                    if key.split(".", 1)[0] in OVERLAY_KEY_DENY:
+                        continue  # top-level key already reported above
+                    if not _overlay_key_allowed(key):
+                        errors.append(
+                            f"config.yaml: key {key!r} is not in the overlay allowlist "
+                            f"({', '.join(OVERLAY_KEY_ALLOW)}; "
+                            f"{', '.join(OVERLAY_ALLOW_TOP)}.*); remove it"
                         )
 
     soul_p, hermes_p = tree / "SOUL.md", tree / "hermes.md"

@@ -9,10 +9,19 @@ message). It is yours to edit.
                       slot (the "## Memory" section)
 - hermes.md           per-workspace rules (tool guidance, domain rules);
                       copied to the workspace as .hermes.md at run time
-- config.yaml         probe profile overlay: agent, delegation, toolsets
-                      (the overlay allowlist; the approvals, security and
-                      terminal namespaces are pinned by the plugin and must
-                      not appear in a tree config - the gate refuses them)
+- config.yaml         probe profile overlay. Only these keys may appear
+                      (the overlay allowlist; the gate refuses anything
+                      else): agent.max_turns; delegation.max_iterations,
+                      delegation.max_concurrent_children,
+                      delegation.child_timeout_seconds,
+                      delegation.max_spawn_depth, delegation.model,
+                      delegation.reasoning_effort; toolsets. The
+                      approvals, security and terminal namespaces and
+                      every other delegation.* key (subagent_auto_approve,
+                      base_url, api_key, provider, api_mode, backend,
+                      backends, request_overrides, fallback_providers) are
+                      pinned or refused by the plugin and must not appear
+                      in a tree config.
 - skills/<name>/SKILL.md   on-demand procedure; loaded only when triggered
 - skills/<name>/scripts/   helper scripts a skill invokes
 - scripts/            standalone deterministic scripts, copied into the
