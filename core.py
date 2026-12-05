@@ -99,6 +99,12 @@ PINNED_PROBE_CONFIG = {
     "approvals.cron_mode": "deny",
     "delegation.subagent_auto_approve": "false",
     "security.redact_secrets": "true",
+    # Local patch: probes run for real. The managed overlay pins memory.provider, so probes read and
+    # write their own memini namespace (UPPER_SNAKE keys land in the probe .env) and no MCP server.
+    "MEMINI_NAMESPACE": "harness2-probe",
+    "MEMINI_HOME": "harness2-probe",
+    "mcp_servers.toolhive.enabled": "false",
+    "mcp_servers.memory_graph.enabled": "false",
 }
 
 
