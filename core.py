@@ -534,14 +534,13 @@ def run_probe(task: str, tree_ref: str, probe_id: str, budget: int, source_tag: 
         "--source", source_tag or "tool",
     ]
     started = time.time()
-    exit_code = 0
     timed_out = False
     try:
         with open(log, "wb") as out:
-            subprocess.run(
+            exit_code = subprocess.run(
                 cmd, stdout=out, stderr=subprocess.STDOUT,
                 timeout=int(budget) + PROBE_GRACE_SECONDS,
-            )
+            ).returncode
     except subprocess.TimeoutExpired:
         timed_out = True
         exit_code = -1
